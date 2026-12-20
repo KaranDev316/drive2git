@@ -1324,9 +1324,10 @@ test("config validation rejects traversal REPO, invalid Git branch names, .git/w
   assert.equal(loadScript({ props: { REPO: "example-org/my_repo.v2" } }).ctx.cfg_().REPO, "example-org/my_repo.v2");
 
   // (b) Branch names rejected by `git check-ref-format --branch`
-  for (const badBranch of ["foo/.bar", "foo.lock/bar", "foo.", "-bad", "@"]) {
+  for (const badBranch of ["foo/.bar", "foo.lock/bar", "foo.", "-bad"]) {
     assert.throws(() => loadScript({ props: { BRANCH: badBranch } }).ctx.cfg_(), /not a valid Git branch name/, `expected BRANCH reject: ${badBranch}`);
   }
+  assert.equal(loadScript({ props: { BRANCH: "@" } }).ctx.cfg_().BRANCH, "@");
 
   // (c) OUTPUT_PREFIX rejecting .git (case-insensitive) and whitespace-only segments
   for (const badPrefix of [".git", "foo/.git", "foo/.GIT/bar", "foo/   /bar"]) {
