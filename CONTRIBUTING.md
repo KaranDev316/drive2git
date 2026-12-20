@@ -35,6 +35,14 @@ These commands run completely offline with zero network calls and zero credentia
 - [ ] New behavior and bug fixes have regression tests in `test/code.test.mjs`.
 - [ ] Documentation (`README.md`, `docs/DESIGN.md`, `SECURITY.md`) reflects any property, scope, or behavior changes.
 
+## Changelog line
+
+Please do not edit `CHANGELOG.md` in a pull request. Instead, fill in the
+"Changelog line" section of the pull request description with one sentence
+for users, or `none` for tests, CI and docs-only changes. The maintainer adds
+these lines to `CHANGELOG.md` at release time, so pull requests merged on the
+same day never conflict there.
+
 ## Recognition
 
 Every merged pull request is credited in [CONTRIBUTORS.md](CONTRIBUTORS.md) and
