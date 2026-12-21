@@ -1614,3 +1614,78 @@ test("discovery counts UTF-8 array brackets and separators at the batch limit", 
   assert.deepEqual(discover(limit), { ids, more: false });
   assert.deepEqual(discover(limit - 1), { ids: ["A"], more: true });
 });
+
+test("a GitHub fault that blocks every write does not dead-letter files, and they sync once it is fixed", () => {
+  let now = Date.parse("2026-12-03T00:00:00.000Z");
+  let denyWrites = false;
+  const github = createMockGitHub({
+    onRequest(req) {
+      if (denyWrites && req.method !== "get") return [403, { message: "Resource not accessible by personal access token" }];
+      return null;
+    },
+  });
+  const files = ["A", "B", "C"].map((id, i) => createMockDriveFile({
+    id, name: "File " + id, content: "v1 " + id + "\n", mimeType: "text/plain",
+    lastUpdated: new Date(Date.parse("2026-12-01T00:00:00Z") + i * 1000),
+  }));
+  const drive = createMockDrive(FOLDER, files);
+  const { ctx, store } = loadScript({ driveApp: drive.DriveApp, github: github.fetch, nowFn: () => now });
+  assert.equal(ctx.syncChats().written, 3);
+
+  // The token loses write access while every file is edited, for about 25 hours of 15-minute runs.
+  denyWrites = true;
+  files.forEach((f, i) => {
+    f._state.content = Buffer.from("v2 " + f.getId() + "\n");
+    f._state.lastUpdated = new Date(Date.parse("2026-12-02T00:00:00Z") + i * 1000);
+  });
+  let deadLettered = 0;
+  for (let run = 0; run < 100; run++) {
+    const summary = ctx.syncChats();
+    deadLettered += summary.deadLettered;
+    now += 15 * 60 * 1000;
+  }
+  assert.equal(deadLettered, 0);
+  assert.equal(store[fieldKey(ctx, "DEAD_LETTER")], undefined);
+  assert.equal(store[fieldKey(ctx, "ATTEMPT_A")], undefined);
+  assert.deepEqual(JSON.parse(retryJson(store)).sort(), ["A", "B", "C"]);
+
+  denyWrites = false;
+  const fixed = ctx.syncChats();
+  assert.equal(fixed.written, 3);
+  assert.equal(fixed.remainingRetries, 0);
+  const branch = github.getBranchFiles("drive2git-sync");
+  for (const id of ["A", "B", "C"]) {
+    assert.equal(branch[`aistudio/pastes/file-${id.toLowerCase()}--${id}.txt`].toString(), "v2 " + id + "\n");
+  }
+});
+
+test("a GitHub failure counts against a file when other writes in the same run succeed", () => {
+  let now = Date.parse("2026-12-03T00:00:00.000Z");
+  const github = createMockGitHub({
+    onRequest(req) {
+      if (req.method === "put" && req.urlNoQuery.includes("--BAD")) return [403, { message: "Blocked by a path rule" }];
+      return null;
+    },
+  });
+  const bad = createMockDriveFile({
+    id: "BAD", name: "Bad", content: "bad\n", mimeType: "text/plain", lastUpdated: "2026-12-01T00:00:00Z",
+  });
+  const good = createMockDriveFile({
+    id: "GOOD", name: "Good", content: "good 0\n", mimeType: "text/plain", lastUpdated: "2026-12-01T00:00:01Z",
+  });
+  const drive = createMockDrive(FOLDER, [bad, good]);
+  const { ctx, store } = loadScript({ driveApp: drive.DriveApp, github: github.fetch, nowFn: () => now });
+  let deadLettered = 0;
+  for (let run = 1; run <= 8; run++) {
+    const summary = ctx.syncChats();
+    deadLettered += summary.deadLettered;
+    assert.equal(summary.written, 1, "the good file is written every run");
+    // Edit the good file so that the next run also has a write that succeeds.
+    good._state.content = Buffer.from("good " + run + "\n");
+    good._state.lastUpdated = new Date(now + 1000);
+    now += 6 * 60 * 60 * 1000;
+  }
+  assert.equal(deadLettered, 1);
+  assert.deepEqual(JSON.parse(store[fieldKey(ctx, "DEAD_LETTER")]), ["BAD"]);
+  assert.equal(retryJson(store), undefined);
+});
