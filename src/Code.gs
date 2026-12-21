@@ -433,6 +433,8 @@ function syncChatsLocked_(c) {
   var retryIds = new Set(loadRetryIds_(props, retryKey));
   var deadLetters = loadDeadLetters_(props, deadLetterKey);
   var attemptedRetries = new Set();
+  // Files queued after a failed GitHub request whose failure is not counted yet.
+  var unconfirmed = new Set();
   warnOnPrefixChange_(c, props);
 
   var branchInfo = ensureBranch_(c);
@@ -500,7 +502,18 @@ function syncChatsLocked_(c) {
       ' failed attempts; it is listed in ' + deadLetterKey + ' and is tried again when it changes in Drive');
   }
 
+  // A GitHub fault that blocks every write (lost write access, a ruleset, an
+  // outage) says nothing about this file. Queue it now, and count the failure
+  // at the end of the run only if another GitHub write went through.
+  function deferFailure(id) {
+    if (deadLetters.has(id)) return true;
+    if (!queueRetry_(props, retryKey, retryIds, id)) return false;
+    unconfirmed.add(id);
+    return true;
+  }
+
   function forgetFailures(id) {
+    unconfirmed.delete(id);
     clearAttempts(id);
     if (deadLetters.delete(id)) saveDeadLetters_(props, deadLetterKey, deadLetters);
   }
@@ -549,7 +562,7 @@ function syncChatsLocked_(c) {
       }
       summary.failed++;
       logFileError_(id, file, err, c.GITHUB_TOKEN);
-      return recordFailure(id);
+      return err && err.githubRequest ? deferFailure(id) : recordFailure(id);
     }
   }
 
@@ -643,6 +656,15 @@ function syncChatsLocked_(c) {
       summary.scanned++;
       return copy(id, false);
     });
+  }
+
+  if (unconfirmed.size && summary.written) {
+    unconfirmed.forEach(function (id) {
+      if (retryIds.has(id)) recordFailure(id);
+    });
+  } else if (unconfirmed.size) {
+    console.error(LOG_PREFIX + ': WARNING no GitHub write succeeded in this run; ' + unconfirmed.size +
+      ' failed files stay queued without counting against them. Check the token, rulesets and GitHub status');
   }
 
   if (outOfTime_(c)) summary.stoppedEarly = true;

@@ -26,7 +26,10 @@ Key behaviors:
   If the queue is full, the cursor waits at the last completed or durably queued file.
   A file that has failed 5 times over at least 24 hours leaves the queue for a dead-letter list
   (`_DEAD_LETTER`), so one bad file cannot hold the sync for good. It is tried again whenever it
-  changes in Drive. A file whose Drive ID cannot be read is logged and skipped.
+  changes in Drive. A failed GitHub request counts toward that limit only in a run where another
+  GitHub write succeeded, so a fault that blocks every write (a token without write access, a
+  ruleset, an outage) keeps files queued instead of retiring them. A file whose Drive ID cannot be
+  read is logged and skipped.
 - **Rate limits**: a GitHub `429`, or a `403` that carries `Retry-After` or
   `x-ratelimit-remaining: 0`, stops the run without counting against the file. The script stores
   the wait in `GITHUB_PAUSE_UNTIL` (at most one hour) and skips runs until then.
@@ -168,7 +171,7 @@ the output paths for the sync script.
 - **`BRANCH (...) must not be the default branch`**: choose a dedicated branch name such as `drive2git-sync` in Script Properties.
 - **`Default branch ... has no commits yet`**: initialize the repository with at least one commit (e.g., a `README.md`) before running `setup()`.
 - **`HTTP 401` or `HTTP 403` from GitHub**: check that `GITHUB_TOKEN` has not expired and has **Contents: Read and write** on the exact repository in `REPO`.
-- **A single chat failed to sync**: check **Executions** for the per-file error log. Its Drive ID is retried from the scoped queue when space was available. Otherwise the scan returns to it from the cursor. After 5 failures over at least a day it moves to `_DEAD_LETTER`; edit the file in Drive (or delete its ID from `_DEAD_LETTER`) once the cause is fixed.
+- **A single chat failed to sync**: check **Executions** for the per-file error log. Its Drive ID is retried from the scoped queue when space was available. Otherwise the scan returns to it from the cursor. After 5 failures over at least a day it moves to `_DEAD_LETTER`. Once the cause is fixed, edit the file in Drive, or run a full rescan (below). Deleting its ID from `_DEAD_LETTER` only lets the missing-ID sweep copy a file that is not on the branch yet; it does not bring back a missed edit to a file that was already copied.
 - **`GitHub asked to wait`**: GitHub rate-limited the token. Runs resume after the time in the log. Delete `GITHUB_PAUSE_UNTIL` to try sooner.
 - **Errors in another language**: Apps Script writes Drive errors in the account's language. The script recognises a deleted file only from the English message; in other languages a deleted file stays in the retry queue until the attempt limit moves it to `_DEAD_LETTER`.
 - **Force a full rescan**: stop the timer, delete the active prefix’s `_CURSOR`, `_RECONCILE`, `_DISCOVERY`, and `_DISCOVERY_*` properties in **Project Settings -> Script properties**, and run `setup()`. Because unchanged files match their Git blob SHA-1, only missing, changed, or renamed files will be committed.
