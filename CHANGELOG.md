@@ -2,7 +2,13 @@
 
 ## Unreleased
 
+## 0.2.1 (2026-12-21)
+
+Two reliability fixes. To update, copy `src/Code.gs` into your Apps Script project again.
+
+- Faults that block every GitHub write (lost write access, rulesets, outages) no longer move files to the dead-letter list.
 - GitHub requests now have a 30-second cap and leave time for the final branch and state writes.
+- CI pins every GitHub Action to a commit and lints the workflows with zizmor.
 
 ## 0.2.0 (2026-12-18)
 
