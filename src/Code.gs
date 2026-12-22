@@ -741,7 +741,7 @@ function validateBranch_(branch) {
       branch.charAt(0) === '/' || branch.charAt(branch.length - 1) === '/' ||
       branch.charAt(branch.length - 1) === '.' ||
       branch.indexOf('..') >= 0 || branch.indexOf('//') >= 0 ||
-      branch.indexOf('@{') >= 0 || /[\s~^:?*\[\\\x00-\x1f\x7f]/.test(branch)) {
+      branch.indexOf('@{') >= 0 || /[\s~^:?*[\\\x00-\x1f\x7f]/.test(branch)) {
     throw new Error('BRANCH is not a valid Git branch name: ' + branch);
   }
   var segments = branch.split('/');
@@ -984,7 +984,7 @@ function indexTreeEntries_(state, entries, prefix) {
 function parseDriveIdFromPath_(path, prefix) {
   var chatsDir = prefix + 'chats/';
   var pastesDir = prefix + 'pastes/';
-  var fileName = null;
+  var fileName;
   if (path.indexOf(chatsDir) === 0) {
     fileName = path.slice(chatsDir.length);
     if (fileName.indexOf('/') >= 0) return null;
@@ -1465,11 +1465,11 @@ function redactError_(value, token) {
   return message
     .replace(/\b(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+/gi, '[redacted]')
     .replace(/\b(?:Bearer|Basic)\s+[^\s'",;]+/gi, '[redacted]')
-    .replace(/\btoken\s+[A-Za-z0-9_.\-]{20,}/gi, '[redacted]')
+    .replace(/\btoken\s+[A-Za-z0-9_.-]{20,}/gi, '[redacted]')
     .replace(/\b(authorization|x-access-token|access_token|token|password|secret)(["']?\s*[:=]\s*["']?)[^\s'",;&]+/gi,
       '$1$2[redacted]')
-    .replace(/(\/\/)[^\/\s:@]+:[^\/\s@]+@/g, '$1[redacted]@')
-    .replace(/[A-Za-z0-9+\/_\-]{40,}={0,2}/g, function (match) {
+    .replace(/(\/\/)[^/\s:@]+:[^/\s@]+@/g, '$1[redacted]@')
+    .replace(/[A-Za-z0-9+/_-]{40,}={0,2}/g, function (match) {
       return /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/i.test(match) ? match : '[redacted]';
     })
     .replace(/[\x00-\x1f\x7f]+/g, ' ')
@@ -1545,7 +1545,7 @@ function gh_(c, method, url, body, ok, publishesCommit) {
     }
     throw err;
   }
-  var json = null;
+  var json;
   try {
     json = JSON.parse(r.getContentText());
   } catch (e) {
