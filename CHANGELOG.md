@@ -2,7 +2,7 @@
 
 ## Unreleased
 
-## 0.2.1 (2026-12-21)
+## 0.2.1 (2026-12-22)
 
 Two reliability fixes. To update, copy `src/Code.gs` into your Apps Script project again.
 
