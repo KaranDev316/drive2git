@@ -730,10 +730,14 @@ function validateRepo_(repo) {
  * @returns {void}
  */
 function validateBranch_(branch) {
+  if (typeof branch !== 'string' || !branch) {
+    throw new Error('BRANCH is not a valid Git branch name: ' + branch);
+  }
   if (branch === 'main' || branch === 'master') {
     throw new Error('BRANCH must not be the default branch');
   }
-  if (branch.charAt(0) === '-' ||
+  if (branch === 'HEAD' ||
+      branch.charAt(0) === '-' ||
       branch.charAt(0) === '/' || branch.charAt(branch.length - 1) === '/' ||
       branch.charAt(branch.length - 1) === '.' ||
       branch.indexOf('..') >= 0 || branch.indexOf('//') >= 0 ||
