@@ -16,6 +16,7 @@ Maintainer: [@javadzareei](https://github.com/javadzareei)
   - [#13](https://github.com/javadzareei/drive2git/pull/13) Count discovery JSON bytes exactly
 - [@ImagineNotChetng](https://github.com/ImagineNotChetng)
   - [#16](https://github.com/javadzareei/drive2git/pull/16) Reconcile missing Drive IDs behind the sync cursor
+  - [#34](https://github.com/javadzareei/drive2git/pull/34) Cap GitHub request timeouts and leave room to save progress
 - [@mahdi-taghi](https://github.com/mahdi-taghi)
   - [#29](https://github.com/javadzareei/drive2git/pull/29) Preserve safe error details when releasing the script lock
   - [#30](https://github.com/javadzareei/drive2git/pull/30) Keep synced history when Drive wraps a missing-file error
