@@ -1526,13 +1526,14 @@ function gh_(c, method, url, body, ok, publishesCommit) {
   }
   var code = r.getResponseCode();
   if (ok.indexOf(code) < 0) {
+    var errorBody = r.getContentText();
     var err = new Error(
       'GitHub ' + method.toUpperCase() + ' ' + url.split('?')[0] +
-      ': HTTP ' + code + ' ' + redactError_(r.getContentText(), c.GITHUB_TOKEN)
+      ': HTTP ' + code + ' ' + redactError_(errorBody, c.GITHUB_TOKEN)
     );
     err.statusCode = code;
     err.githubRequest = true;
-    var wait = rateLimitWaitMs_(code, r);
+    var wait = rateLimitWaitMs_(code, r, errorBody);
     if (wait !== null) {
       err.rateLimited = true;
       err.retryAfterMs = wait;
@@ -1551,14 +1552,15 @@ function gh_(c, method, url, body, ok, publishesCommit) {
 
 /**
  * Decide whether a failed GitHub response is a rate limit and how long to wait.
- * Uses headers, not message text: 429 always counts; 403 counts only with
- * `Retry-After` or `x-ratelimit-remaining: 0`.
+ * A 429 always counts. For a 403, prefer the rate-limit headers. GitHub can
+ * also report a secondary rate limit through the response message alone.
  *
  * @param {number} code HTTP status code.
  * @param {{getAllHeaders?: function(): Object}} r UrlFetchApp response.
+ * @param {string} errorBody Response text from GitHub.
  * @returns {number|null} Milliseconds to wait, or null when this is not a rate limit.
  */
-function rateLimitWaitMs_(code, r) {
+function rateLimitWaitMs_(code, r, errorBody) {
   if (code !== 429 && code !== 403) return null;
   var headers = {};
   try {
@@ -1578,7 +1580,14 @@ function rateLimitWaitMs_(code, r) {
   var retryAfter = header('retry-after');
   var remaining = header('x-ratelimit-remaining');
   var reset = header('x-ratelimit-reset');
-  if (code === 403 && retryAfter === null && remaining !== '0') return null;
+  if (code === 403 && retryAfter === null && remaining !== '0') {
+    try {
+      var message = JSON.parse(errorBody).message;
+      if (typeof message !== 'string' || !/\bsecondary rate limit\b/i.test(message)) return null;
+    } catch (ignored) {
+      return null;
+    }
+  }
   var wait = DEFAULT_RATE_LIMIT_PAUSE_MS;
   if (retryAfter !== null && /^\d+$/.test(retryAfter)) {
     wait = Number(retryAfter) * 1000;
