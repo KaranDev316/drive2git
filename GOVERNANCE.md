@@ -64,10 +64,23 @@ only the maintainer decides when a version is cut. Before each version the
 maintainer adds the "Changelog line" of every pull request merged since the
 last version (listed by `git log --merges --first-parent <last tag>..HEAD`)
 under `Unreleased`, then moves those entries under the new version.
-CONTRIBUTORS.md is refreshed before each version. For each version the
-maintainer publishes a GitHub release with GitHub's generated release notes,
-which name the author of every pull request merged since the last version and
-list first-time contributors.
+CONTRIBUTORS.md is refreshed before each version.
+
+Before the tag is created, all of this holds:
+
+- the release commit is on `main` and every CI job on it is green;
+- no open bug that loses data or gives wrong results is new since the last
+  version, and the ones that remain are named in the release notes;
+- no GitHub Action used by the workflows has an open Dependabot alert (the
+  tool itself has no dependencies);
+- the version number is the same everywhere it is written, and the changelog
+  says what a user has to change when upgrading;
+- `src/Code.gs`, copied over the previous version in an Apps Script project,
+  keeps syncing with the settings that are already there.
+
+For each version the maintainer publishes a GitHub release with GitHub's
+generated release notes, which name the author of every pull request merged
+since the last version and list first-time contributors.
 
 ## Recognition
 
