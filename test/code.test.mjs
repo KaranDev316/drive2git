@@ -1689,3 +1689,41 @@ test("a GitHub failure counts against a file when other writes in the same run s
   assert.deepEqual(JSON.parse(store[fieldKey(ctx, "DEAD_LETTER")]), ["BAD"]);
   assert.equal(retryJson(store), undefined);
 });
+
+test("a secondary-rate-limit 403 without headers pauses after one write", () => {
+  let now = Date.parse("2026-12-03T00:00:00.000Z");
+  let limited = true;
+  const github = createMockGitHub({
+    branches: { "drive2git-sync": {} },
+    onRequest(req) {
+      if (limited && req.method === "put") {
+        return [403, { message: "You have exceeded a secondary rate limit" }];
+      }
+      return null;
+    },
+  });
+  const files = ["ONE", "TWO"].map((id, index) => createMockDriveFile({
+    id, name: "File " + id, content: "body " + id + "\n", mimeType: "text/plain",
+    lastUpdated: new Date(now + index * 1000),
+  }));
+  const drive = createMockDrive(FOLDER, files);
+  const { ctx, store } = loadScript({ driveApp: drive.DriveApp, github: github.fetch, nowFn: () => now });
+
+  const first = ctx.syncChats();
+  const writes = github.calls.filter((call) => call.method === "put");
+  assert.equal(first.stoppedEarly, true);
+  assert.equal(first.failed, 0);
+  assert.equal(writes.length, 1);
+  assert.equal(Number(store.GITHUB_PAUSE_UNTIL), now + 60_000);
+
+  limited = false;
+  const callsBefore = github.calls.length;
+  now += 59_000;
+  const paused = ctx.syncChats();
+  assert.equal(paused.stoppedEarly, true);
+  assert.equal(github.calls.length, callsBefore, "a paused run makes no GitHub calls");
+
+  now += 1_000;
+  assert.equal(ctx.syncChats().written, 2);
+  assert.equal(store.GITHUB_PAUSE_UNTIL, undefined);
+});
