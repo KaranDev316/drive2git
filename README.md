@@ -31,8 +31,9 @@ Key behaviors:
   ruleset, an outage) keeps files queued instead of retiring them. A file whose Drive ID cannot be
   read is logged and skipped.
 - **Rate limits**: a GitHub `429`, or a `403` that carries `Retry-After` or
-  `x-ratelimit-remaining: 0`, stops the run without counting against the file. The script stores
-  the wait in `GITHUB_PAUSE_UNTIL` (at most one hour) and skips runs until then.
+  `x-ratelimit-remaining: 0`, stops the run without counting against the file. If a `403` has
+  neither signal but GitHub's message reports a secondary rate limit, the script waits one minute.
+  It stores the wait in `GITHUB_PAUSE_UNTIL` (at most one hour) and skips runs until then.
 - **Recreated branch**: if the sync branch is deleted, the run that notices stops, and the next run
   creates the branch again from the default branch and copies every file in the folder again.
 - **Default-branch protection**: queries the repository's `default_branch` on every run and refuses to write to it (as well as statically refusing `main` and `master`).
