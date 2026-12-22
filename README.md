@@ -40,7 +40,7 @@ Key behaviors:
 
 ## Local quickstart
 
-From the root of a fresh clone, run these commands with Node.js 22.12 or newer. The package has no dependencies to install.
+From the root of a fresh clone, run these commands with Node.js 22.12 or newer. There is nothing to install first.
 
 ```bash
 node --version
