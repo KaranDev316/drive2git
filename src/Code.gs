@@ -146,7 +146,7 @@ function previewDestination_(c, raw, report, addProblem) {
     if (repository && typeof repository.private === 'boolean') {
       report.visibility = !repository.private ? 'public' : repository.visibility === 'internal' ? 'internal' : 'private';
     }
-    destinationProblems_(c, repository).forEach(addProblem);
+    destinationProblems_(c, repository).forEach(function (text) { addProblem(text); });
     if (!repository || !repository.default_branch || repository.default_branch === c.BRANCH) return null;
     readingRepository = false;
     var branch = findBranch_(c, repository.default_branch);
