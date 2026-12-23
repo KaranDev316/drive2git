@@ -17,7 +17,8 @@ drive2git runs entirely inside your own Google account (Google Apps Script) and 
 
 The script checks destination visibility at the beginning of every run. A public repository
 requires `ALLOW_PUBLIC_DESTINATION=true`. Making the repository public later can expose all
-previous copies and their Git history. Archive only material you are authorized to transfer
+previous copies and their Git history. `previewExport()` shows the visibility and what would be
+copied without writing anything. Archive only material you are authorized to transfer
 to the destination. The script is intended for self-managed use in your own account.
 
 Files moved or restored into the configured folder can be archived by the periodic ID check even if their modification times are old. The script rechecks folder membership before copying them.

@@ -87,16 +87,18 @@ node examples/local-demo.mjs
    the current folder. Old keys are left in place.
 
    Upgrading to drive2git keeps existing Script Properties and checkpoints. Keep your current
-   branch and output prefix to continue writing to the same destination.
+   branch and output prefix to continue writing to the same destination. If that repository is public, runs
+   stop until you set `ALLOW_PUBLIC_DESTINATION` to `true`; the error in **Executions** names the property.
+   Run `previewExport()` after an upgrade to see what the next run would do.
 
    To remove obsolete state, stop the trigger and delete only the `_CURSOR`, `_RETRY_IDS`,
    `_RECONCILE`, `_DISCOVERY`, and `_DISCOVERY_*` keys for the obsolete prefix in **Project Settings -> Script
    properties**. Delete the legacy global keys after the upgraded run has covered the folder. Keep the current queue
    when you only want to force a rescan.
 
-5. **Run `setup` once**:
-   - In the Apps Script editor toolbar, select the function `setup` and click **Run**.
-   - Confirm the target repository, its visibility, and that raw chats, thoughts, and pastes may be copied there. Review the three OAuth scopes requested by `src/appsscript.json`:
+5. **Look before you export**:
+   - In the Apps Script editor toolbar, select the function `previewExport` and click **Run**. It writes nothing to Drive, GitHub or your Script Properties.
+   - Google asks for authorization the first time. Review the three OAuth scopes requested by `src/appsscript.json`:
 
      | Scope | Why it is needed |
      | --- | --- |
@@ -105,8 +107,22 @@ node examples/local-demo.mjs
      | `https://www.googleapis.com/auth/script.scriptapp` | Install and remove the 15-minute time-based trigger for `syncChats`. |
 
    - Google may show an unverified-app notice for a personal script. Continue only if this is the project you created and trust. Organization policies can block authorization.
+   - The execution log shows who can read the repository, where the files go, how many there are, and whether the next run starts from the beginning. For example:
+
+     ```text
+     drive2git preview: repository example-org/example-notes: private
+     drive2git preview: branch drive2git-sync: does not exist yet; the next run creates it
+     drive2git preview: chats go to aistudio/chats/ (.json with model thoughts, .md without), pastes to aistudio/pastes/ (.txt)
+     drive2git preview: in the Drive folder: chats 2, pastes 1; not on the branch yet: 3
+     drive2git preview: the next run starts a fresh backfill: it reads every file and writes those that are missing or differ
+     drive2git preview: ready. Nothing was written. Run setup() to start copying.
+     ```
+
+   - Lines that start with `PROBLEM:` name what would stop a run, for example a token that cannot see the repository or a public repository without `ALLOW_PUBLIC_DESTINATION`. The preview cannot tell whether the token may write; the first run shows that.
+6. **Run `setup` once**:
+   - Select the function `setup` and click **Run**. Run it only if the raw chats, thoughts, and pastes from the preview may be copied to that repository.
    - `setup()` takes the script lock, validates settings, runs the first sync, and replaces the current account’s timer after the sync returns. A busy lock leaves the previous timer in place.
-6. **Verify**:
+7. **Verify**:
    - Open **Executions** in Apps Script and confirm a log entry showing how many files were written to your branch.
    - Open your GitHub repository and switch to the branch set in `BRANCH`.
 
@@ -114,6 +130,7 @@ node examples/local-demo.mjs
 
 | Function | Purpose |
 | --- | --- |
+| `previewExport()` | Logs what a run would copy and where, and the problems that would stop it. Writes nothing. |
 | `setup()` | Runs initial sync and replaces the current account’s 15-minute trigger under the script lock. |
 | `syncChats()` | Called by the timer (or manually) to sync new, changed, renamed, and queued-retry files. |
 | `teardown()` | Removes the current account’s `syncChats` triggers under the lock. Returns zero when busy. |
@@ -134,6 +151,11 @@ Both `setup()` and `syncChats()` return `null` if another run already holds the 
 | `stoppedEarly` | Boolean | `true` if the run paused for its time budget or could not queue a failure. |
 | `branch` | String | Target GitHub branch name from `BRANCH`. |
 | `stateKey` | String | Active Script Properties prefix for this source and destination. |
+
+`previewExport()` does not wait for a running sync. It logs its result and returns it as an object with the
+fields `ready`, `problems`, `repository`, `visibility`, `branch`, `branchExists`, `outputPrefix`, `chats`,
+`pastes`, `unreadable`, `notOnBranch`, `countComplete` and `freshBackfill`. A field is `null` if it could not
+be checked. In a very large folder the count stops at the five-minute time budget and `countComplete` is `false`.
 
 ## How to stop
 
@@ -174,6 +196,9 @@ the output paths for the sync script.
 
 ## Troubleshooting
 
+Run `previewExport()` first: it checks the settings, the token, the repository and the folder without writing.
+
+- **`Public repository requires the script property ALLOW_PUBLIC_DESTINATION=true`**: everyone can read a public repository. Use a private one, or set the property if you want the copies to be public.
 - **`BRANCH (...) must not be the default branch`**: choose a dedicated branch name such as `drive2git-sync` in Script Properties.
 - **`Default branch ... has no commits yet`**: initialize the repository with at least one commit (e.g., a `README.md`) before running `setup()`.
 - **`HTTP 401` or `HTTP 403` from GitHub**: check that `GITHUB_TOKEN` has not expired and has **Contents: Read and write** on the exact repository in `REPO`.

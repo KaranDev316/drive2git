@@ -25,7 +25,6 @@ Confirmed bugs. A fix is welcome for any of them; comment on the issue first so 
 
 Small, self-contained tasks with acceptance criteria, suitable for a first contribution.
 
-- [#1](https://github.com/javadzareei/drive2git/issues/1) Preview what will be exported before setup
 - [#2](https://github.com/javadzareei/drive2git/issues/2) Document and test retention and rename semantics (documentation)
 - [#3](https://github.com/javadzareei/drive2git/issues/3) Add a .gitignore - pull request #4 open
 - [#5](https://github.com/javadzareei/drive2git/issues/5) Add ESLint to CI
@@ -42,11 +41,6 @@ Accepted ideas and maintenance work that is not scheduled yet.
 <!-- status:end -->
 
 ## Good first issues
-
-### Preview what will be exported before setup
-
-Show destination visibility, output prefix, source counts, and export types without writing.
-Explain whether the configuration starts a fresh backfill and allow explicit approval for public destinations.
 
 ### Document and test retention and rename semantics
 
