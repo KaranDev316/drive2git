@@ -49,7 +49,11 @@ var GITHUB_PAUSE_KEY = 'GITHUB_PAUSE_UNTIL';
 var DEFAULT_RATE_LIMIT_PAUSE_MS = 60 * 1000;
 var MAX_RATE_LIMIT_PAUSE_MS = 60 * 60 * 1000;
 var EPOCH_CURSOR = ['1970-01-01T00:00:00.000Z', ''];
-var MAX_SAME_TIME_RECHECKS = 50;
+// Drive search may return an edit later than a newer one. Files modified up to RECHECK_WINDOW_MS
+// before the cursor are offered again until the cursor is RECHECK_FOR_MS old.
+var RECHECK_WINDOW_MS = 60 * 60 * 1000;
+var RECHECK_FOR_MS = 2 * 60 * 60 * 1000;
+var MAX_RECHECKS = 50; // for the cursor's own millisecond and for the time before it, each
 
 /**
  * Validate settings, run an initial sync, and replace this account's sync trigger under one lock.
@@ -274,6 +278,13 @@ function discoveryIndex_(items, pair) {
   return left;
 }
 
+// The oldest modification time that discovery offers again, in the cursor's format.
+function recheckFrom_(cursor) {
+  var cursorMs = Date.parse(cursor[0]);
+  if (Date.now() - cursorMs >= RECHECK_FOR_MS) return cursor[0];
+  return new Date(cursorMs - RECHECK_WINDOW_MS).toISOString();
+}
+
 /**
  * Retain the earliest candidates from an unordered Drive iterator. Resume an unfinished
  * scan by token, or drain the persisted ordered batch from the last durable copy cursor.
@@ -293,9 +304,10 @@ function discoverBatch_(c, props, key, cursor, onFailure) {
       saved = null;
     }
   }
+  var recheckFrom = recheckFrom_(cursor);
   if (!iteration && Date.now() < until) {
     iteration = DriveApp.getFolderById(c.FOLDER_ID).searchFiles(
-      "modifiedDate >= '" + cursor[0] + "' and trashed = false"
+      "modifiedDate >= '" + recheckFrom + "' and trashed = false"
     );
   }
   if (!iteration) return {interrupted: true};
@@ -308,6 +320,7 @@ function discoverBatch_(c, props, key, cursor, onFailure) {
   }, 2);
   var finished = false;
   var sameTime = [];
+  var recent = [];
   while (Date.now() < until) {
     if (!iteration.hasNext()) {
       finished = true;
@@ -322,11 +335,10 @@ function discoverBatch_(c, props, key, cursor, onFailure) {
       if (type !== PROMPT_TYPE && type !== 'text/plain') continue;
       var pair = [file.getLastUpdated().toISOString(), id];
       if (compareCursor_(pair, cursor) <= 0) {
-        // A file written later in the cursor's millisecond can sort before the
-        // cursor's ID. Offer such files again, outside the byte-limited batch.
-        if (pair[0] === cursor[0] && pair[1] !== cursor[1] && sameTime.length < MAX_SAME_TIME_RECHECKS) {
-          sameTime.push(pair);
-        }
+        // An edit that the search returned late sorts before the cursor, and so can a file written
+        // later in the cursor's millisecond. Offer them again, outside the byte-limited batch.
+        var again = pair[0] === cursor[0] ? sameTime : recent;
+        if (id !== cursor[1] && again.length < MAX_RECHECKS) again.push(id);
         continue;
       }
       var index = discoveryIndex_(items, pair);
@@ -347,9 +359,10 @@ function discoverBatch_(c, props, key, cursor, onFailure) {
     }
   }
 
+  var rechecks = sameTime.concat(recent);
   if (finished && !items.length) {
     if (saved) clearDiscovery_(props, key);
-    return {items: items, more: false, sameTime: sameTime};
+    return {items: items, more: false, rechecks: rechecks};
   }
   var token = finished ? null : iteration.getContinuationToken();
   if (!saveDiscovery_(props, key, saved, cursor, items, more, token)) {
@@ -357,7 +370,7 @@ function discoverBatch_(c, props, key, cursor, onFailure) {
     console.error(LOG_PREFIX + ': discovery continuation exceeded the property limit; resuming from cursor');
     return {interrupted: true};
   }
-  return finished ? {items: items, more: more, sameTime: sameTime} : {interrupted: true};
+  return finished ? {items: items, more: more, rechecks: rechecks} : {interrupted: true};
 }
 
 // A move into the folder need not change modifiedDate. Sweep IDs independently
@@ -602,17 +615,17 @@ function syncChatsLocked_(c) {
       summary.stoppedEarly = true;
       break;
     }
-    var sameTime = batch.sameTime || [];
-    for (var k = 0; k < sameTime.length && !summary.stoppedEarly; k++) {
-      var sameId = sameTime[k][1];
-      if (handled.has(sameId) || attemptedRetries.has(sameId)) continue;
+    var rechecks = batch.rechecks || [];
+    for (var k = 0; k < rechecks.length && !summary.stoppedEarly; k++) {
+      var recheckId = rechecks[k];
+      if (handled.has(recheckId) || attemptedRetries.has(recheckId)) continue;
       if (outOfTime_(c)) {
         summary.stoppedEarly = true;
         break;
       }
       summary.scanned++;
-      handled.add(sameId);
-      if (!copy(sameId, retryIds.has(sameId))) summary.stoppedEarly = true;
+      handled.add(recheckId);
+      if (!copy(recheckId, retryIds.has(recheckId))) summary.stoppedEarly = true;
     }
     if (summary.stoppedEarly) break;
     var advanced = false;
