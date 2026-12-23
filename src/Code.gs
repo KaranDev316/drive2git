@@ -26,6 +26,8 @@
  *   SYNC_STATE_<digest>_*    Cursor, retry IDs, discovery checkpoint and ID sweep
  *   SYNC_PREFIX_<digest>     Last OUTPUT_PREFIX used for this folder, repository and branch
  *   GITHUB_PAUSE_UNTIL       Time before which runs wait after a GitHub rate limit
+ *
+ * Run previewExport() first to see what would be copied, then setup() to start.
  */
 
 var LOG_PREFIX = 'drive2git';
@@ -50,6 +52,167 @@ var DEFAULT_RATE_LIMIT_PAUSE_MS = 60 * 1000;
 var MAX_RATE_LIMIT_PAUSE_MS = 60 * 60 * 1000;
 var EPOCH_CURSOR = ['1970-01-01T00:00:00.000Z', ''];
 var MAX_SAME_TIME_RECHECKS = 50;
+var SUPPORTED_FILES_QUERY = "trashed = false and (mimeType = '" + PROMPT_TYPE + "' or mimeType = 'text/plain')";
+
+/**
+ * Log what a run would copy and where, without writing to Drive, GitHub or the script properties.
+ * Problems that would stop a run are listed instead of thrown, except for missing or invalid settings.
+ *
+ * @returns {{ready: boolean, problems: string[], repository: string, visibility: string|null, branch: string,
+ *   branchExists: boolean|null, outputPrefix: string, chats: number, pastes: number, unreadable: number,
+ *   notOnBranch: number|null, countComplete: boolean, freshBackfill: boolean|null}}
+ *   What was found; `null` means it could not be read.
+ */
+function previewExport() {
+  var raw = PropertiesService.getScriptProperties().getProperties();
+  var token = typeof raw.GITHUB_TOKEN === 'string' ? raw.GITHUB_TOKEN.trim() : '';
+  try {
+    var c = cfg_(raw);
+    // gh_ refuses every request but GET, and keeps no rate-limit pause, while this is set.
+    c.readOnly = true;
+    c.deadline = Date.now() + RUN_LIMIT_MS;
+    return previewExport_(c, raw);
+  } catch (err) {
+    throw safeError_(err, token);
+  }
+}
+
+function previewExport_(c, raw) {
+  var report = {
+    ready: false, problems: [], repository: c.REPO, visibility: null, branch: c.BRANCH, branchExists: null,
+    outputPrefix: c.OUTPUT_PREFIX, chats: 0, pastes: 0, unreadable: 0, notOnBranch: null, countComplete: false,
+    freshBackfill: null
+  };
+  function say(text) {
+    console.log(LOG_PREFIX + ' preview: ' + visibleText_(c, text));
+  }
+  function addProblem(text) {
+    report.problems.push(visibleText_(c, text));
+  }
+
+  var copied = previewDestination_(c, raw, report, addProblem);
+  countFolder_(c, copied, report, addProblem);
+
+  var cursor = null;
+  try {
+    cursor = validCursor_(JSON.parse(raw[syncStateKey_(c) + '_CURSOR'] || 'null'));
+  } catch (ignored) {
+    // A run treats a position that it cannot read as empty, too.
+  }
+  if (!cursor || report.branchExists === false) report.freshBackfill = true;
+  else if (report.branchExists) report.freshBackfill = false;
+  report.ready = !report.problems.length;
+
+  say('repository ' + c.REPO + ': ' + ({
+    private: 'private',
+    internal: 'internal, so everyone in its enterprise can read the copies',
+    public: 'public, so anyone can read the copies'
+  }[report.visibility] || 'visibility unknown'));
+  say('branch ' + c.BRANCH + ': ' + (report.branchExists === null ? 'not checked'
+    : report.branchExists ? 'exists' : 'does not exist yet; the next run creates it'));
+  say('chats go to ' + c.OUTPUT_PREFIX + 'chats/ (.json with model thoughts, .md without), pastes to ' +
+    c.OUTPUT_PREFIX + 'pastes/ (.txt)');
+  say('in the Drive folder' + (report.countComplete ? '' : ', as far as it could be read') + ': chats ' + report.chats +
+    ', pastes ' + report.pastes +
+    (report.notOnBranch === null ? '' : '; not on the branch yet: ' + report.notOnBranch));
+  if (report.unreadable) say('files that could not be read and are not counted: ' + report.unreadable);
+  if (report.countComplete && !report.chats && !report.pastes && !report.unreadable) {
+    say('no chats or pastes directly in this folder; check FOLDER_ID if you expected some');
+  }
+  if (report.freshBackfill !== null) {
+    say(report.freshBackfill
+      ? 'the next run starts a fresh backfill: it reads every file and writes those that are missing or differ'
+      : 'the next run continues after ' + cursor[0] + ': it copies files that are new or changed since then');
+  }
+  var previousPrefix = raw[prefixStateKey_(c)];
+  if (previousPrefix !== undefined && previousPrefix !== c.OUTPUT_PREFIX) say(prefixChangeText_(c, previousPrefix));
+  report.problems.forEach(function (text) { say('PROBLEM: ' + text); });
+  say(report.ready ? 'ready. Nothing was written. Run setup() to start copying.'
+    : 'not ready. Nothing was written. Fix the problems above and run previewExport() again.');
+  return report;
+}
+
+// Read the repository and the branch with the checks of a real run. Returns the paths on the
+// branch by Drive ID, or null when they could not be read.
+function previewDestination_(c, raw, report, addProblem) {
+  var pausedUntil = Number(raw[GITHUB_PAUSE_KEY]);
+  if (isPaused_(pausedUntil)) {
+    addProblem('GitHub asked to wait until ' + new Date(pausedUntil).toISOString() + '; it was not asked again');
+    return null;
+  }
+  var readingRepository = true;
+  try {
+    var repository = gh_(c, 'get', API + '/repos/' + c.REPO, null, [200]).json;
+    if (repository && typeof repository.private === 'boolean') {
+      report.visibility = !repository.private ? 'public' : repository.visibility === 'internal' ? 'internal' : 'private';
+    }
+    destinationProblems_(c, repository).forEach(addProblem);
+    if (!repository || !repository.default_branch || repository.default_branch === c.BRANCH) return null;
+    readingRepository = false;
+    var branch = findBranch_(c, repository.default_branch);
+    report.branchExists = branch.exists;
+    return loadBranchState_(c, branch.headCommitSha).byDriveId;
+  } catch (err) {
+    addProblem(githubProblem_(c, err, readingRepository));
+    return null;
+  }
+}
+
+function githubProblem_(c, err, readingRepository) {
+  var status = err && err.statusCode;
+  if (err && err.rateLimited) {
+    return 'GitHub limits the requests of this token; try again in ' + Math.ceil(err.retryAfterMs / 60000) + ' min';
+  }
+  if (status === 401) return 'GitHub refused GITHUB_TOKEN (HTTP 401); it is wrong, expired or revoked';
+  if (readingRepository && (status === 403 || status === 404)) {
+    return 'GITHUB_TOKEN cannot see ' + c.REPO + ' (HTTP ' + status + '); check the spelling of REPO and that ' +
+      'the token has access to this repository';
+  }
+  if (readingRepository && status === 301) return c.REPO + ' was renamed or moved; set REPO to its new owner/name';
+  if (status === 403) {
+    return 'GITHUB_TOKEN cannot read the files of ' + c.REPO + ' (HTTP 403); it needs the repository permission ' +
+      'Contents: Read and write';
+  }
+  return redactError_(err, c.GITHUB_TOKEN);
+}
+
+function countFolder_(c, copied, report, addProblem) {
+  if (copied) report.notOnBranch = 0;
+  try {
+    var files = DriveApp.getFolderById(c.FOLDER_ID).searchFiles(SUPPORTED_FILES_QUERY);
+    while (!outOfTime_(c)) {
+      if (!files.hasNext()) {
+        report.countComplete = true;
+        return;
+      }
+      countFile_(files.next(), copied, report);
+    }
+  } catch (err) {
+    addProblem('Drive could not read the folder in FOLDER_ID: ' + redactError_(err, c.GITHUB_TOKEN));
+  }
+}
+
+function countFile_(file, copied, report) {
+  var type;
+  var id;
+  try {
+    type = file.getMimeType();
+    id = file.getId();
+  } catch (err) {
+    report.unreadable++;
+    return;
+  }
+  if (type === PROMPT_TYPE) report.chats++;
+  else if (type === 'text/plain') report.pastes++;
+  else return;
+  if (copied && !copied[id]) report.notOnBranch++;
+}
+
+// The reader has to check these names, and redactError_ would hide long ones. Remove only tokens.
+function visibleText_(c, text) {
+  return text.split(c.GITHUB_TOKEN).join('[redacted]')
+    .replace(/\b(?:github_pat_|gh[pousr]_)[A-Za-z0-9_]+/gi, '[redacted]');
+}
 
 /**
  * Validate settings, run an initial sync, and replace this account's sync trigger under one lock.
@@ -110,26 +273,30 @@ function withScriptLock_(action, loadConfig) {
     if (c) c.deadline = Date.now() + RUN_LIMIT_MS;
     return action(c);
   } catch (err) {
-    var safe = new Error(redactError_(err, token));
-    if (err && typeof err === 'object') {
-      // Preserve diagnostics without copying raw responses or the unsanitized message.
-      if (typeof err.stack === 'string') {
-        var frames = err.stack.split('\n').filter(function (line) {
-          return /^\s*at\s/.test(line);
-        }).map(function (line) { return redactError_(line, token); });
-        if (frames.length) safe.stack = safe.toString() + '\n' + frames.join('\n');
-      }
-      ['statusCode', 'retryAfterMs'].forEach(function (key) {
-        if (typeof err[key] === 'number') safe[key] = err[key];
-      });
-      ['budgetExceeded', 'rateLimited', 'branchMissing', 'githubRequest'].forEach(function (key) {
-        if (typeof err[key] === 'boolean') safe[key] = err[key];
-      });
-    }
-    throw safe;
+    throw safeError_(err, token);
   } finally {
     lock.releaseLock();
   }
+}
+
+function safeError_(err, token) {
+  var safe = new Error(redactError_(err, token));
+  if (err && typeof err === 'object') {
+    // Preserve diagnostics without copying raw responses or the unsanitized message.
+    if (typeof err.stack === 'string') {
+      var frames = err.stack.split('\n').filter(function (line) {
+        return /^\s*at\s/.test(line);
+      }).map(function (line) { return redactError_(line, token); });
+      if (frames.length) safe.stack = safe.toString() + '\n' + frames.join('\n');
+    }
+    ['statusCode', 'retryAfterMs'].forEach(function (key) {
+      if (typeof err[key] === 'number') safe[key] = err[key];
+    });
+    ['budgetExceeded', 'rateLimited', 'branchMissing', 'githubRequest'].forEach(function (key) {
+      if (typeof err[key] === 'boolean') safe[key] = err[key];
+    });
+  }
+  return safe;
 }
 
 function syncStateKey_(c) {
@@ -168,12 +335,16 @@ function compareCursor_(a, b) {
     (a[1] < b[1] ? -1 : a[1] > b[1] ? 1 : 0);
 }
 
+function validCursor_(pair) {
+  if (!Array.isArray(pair) || typeof pair[1] !== 'string' || !pair[1]) return null;
+  var timestamp = parseLastSync_(pair[0]);
+  return timestamp ? [timestamp, pair[1]] : null;
+}
+
 function readCursor_(props, key) {
   var pair = readState_(props, key);
-  if (Array.isArray(pair) && typeof pair[1] === 'string' && pair[1]) {
-    var timestamp = parseLastSync_(pair[0]);
-    if (timestamp) return [timestamp, pair[1]];
-  }
+  var cursor = validCursor_(pair);
+  if (cursor) return cursor;
   if (pair !== null) {
     console.error(LOG_PREFIX + ': WARNING saved cursor ' + key + ' has an unexpected shape; scanning the folder from the start');
   }
@@ -376,9 +547,7 @@ function reconcileMissing_(c, props, key, token, visit) {
   }
   if (!files) {
     if (Date.now() >= until) return false;
-    files = DriveApp.getFolderById(c.FOLDER_ID).searchFiles(
-      "trashed = false and (mimeType = '" + PROMPT_TYPE + "' or mimeType = 'text/plain')"
-    );
+    files = DriveApp.getFolderById(c.FOLDER_ID).searchFiles(SUPPORTED_FILES_QUERY);
   }
   while (Date.now() < until) {
     if (!files.hasNext()) {
@@ -422,7 +591,7 @@ function syncChatsLocked_(c) {
   };
 
   var pausedUntil = Number(props.getProperty(GITHUB_PAUSE_KEY));
-  if (pausedUntil > Date.now() && pausedUntil <= Date.now() + MAX_RATE_LIMIT_PAUSE_MS) {
+  if (isPaused_(pausedUntil)) {
     summary.stoppedEarly = true;
     console.log(LOG_PREFIX + ': GitHub asked to wait; skipping this run until ' + new Date(pausedUntil).toISOString());
     return summary;
@@ -781,57 +950,84 @@ function normalizePrefix_(rawPrefix) {
 }
 
 /**
+ * List what forbids copying to this repository, from the GitHub repository response.
+ * The preview shows every entry; a run stops at the first.
+ *
+ * @param {{REPO: string, BRANCH: string, ALLOW_PUBLIC_DESTINATION: boolean}} c Script config.
+ * @param {Object|null} repository Parsed `GET /repos/{owner}/{repo}` response.
+ * @returns {string[]} One message per problem.
+ */
+function destinationProblems_(c, repository) {
+  var defaultBranch = repository && repository.default_branch;
+  if (!defaultBranch) return ['Could not determine default branch for ' + c.REPO];
+  var problems = [];
+  if (c.BRANCH === defaultBranch) {
+    problems.push('BRANCH (' + c.BRANCH + ') must not be the default branch (' + defaultBranch + ')');
+  }
+  if (typeof repository.private !== 'boolean') {
+    problems.push('Could not determine repository visibility for ' + c.REPO);
+  } else if (!repository.private && !c.ALLOW_PUBLIC_DESTINATION) {
+    problems.push('Public repository requires the script property ALLOW_PUBLIC_DESTINATION=true: ' + c.REPO);
+  }
+  return problems;
+}
+
+function branchRefUrl_(c, branch) {
+  return API + '/repos/' + c.REPO + '/git/ref/heads/' + encodePath_(branch);
+}
+
+/**
+ * Find the commit a run starts from: the head of `c.BRANCH`, or of the default branch when
+ * `c.BRANCH` does not exist yet. Only reads.
+ *
+ * @param {{GITHUB_TOKEN: string, REPO: string, BRANCH: string}} c Script config.
+ * @param {string} defaultBranch Name of the repository's default branch.
+ * @returns {{exists: boolean, headCommitSha: string}} Whether `c.BRANCH` exists, and the commit SHA.
+ */
+function findBranch_(c, defaultBranch) {
+  var existing = gh_(c, 'get', branchRefUrl_(c, c.BRANCH), null, [200, 404, 409]);
+  if (existing.code === 200) return {exists: true, headCommitSha: refSha_(c, existing)};
+  var baseRef = existing.code === 409 ? existing
+    : gh_(c, 'get', branchRefUrl_(c, defaultBranch), null, [200, 404, 409]);
+  if (baseRef.code !== 200 || !baseRef.json || !baseRef.json.object || !baseRef.json.object.sha) {
+    throw new Error('Default branch ' + defaultBranch + ' has no commits yet; initialize the repository first');
+  }
+  return {exists: false, headCommitSha: baseRef.json.object.sha};
+}
+
+function refSha_(c, res) {
+  var sha = res.json && res.json.object && res.json.object.sha;
+  if (!sha) throw new Error('Branch ref response missing commit SHA for ' + c.BRANCH);
+  return sha;
+}
+
+/**
  * Verify destination visibility and that `c.BRANCH` is not the default branch,
  * create the branch from the default branch if missing, and return its HEAD SHA.
  *
  * @param {{GITHUB_TOKEN: string, REPO: string, BRANCH: string, ALLOW_PUBLIC_DESTINATION: boolean}} c Script config.
- * @returns {{defaultBranch: string, headCommitSha: string}} Branch metadata.
+ * @returns {{defaultBranch: string, headCommitSha: string, created: boolean}} Branch metadata.
  */
 function ensureBranch_(c) {
-  var repoRes = gh_(c, 'get', API + '/repos/' + c.REPO, null, [200]);
-  var defaultBranch = repoRes.json && repoRes.json.default_branch;
-  if (!defaultBranch) {
-    throw new Error('Could not determine default branch for ' + c.REPO);
-  }
-  if (c.BRANCH === defaultBranch) {
-    throw new Error('BRANCH (' + c.BRANCH + ') must not be the default branch (' + defaultBranch + ')');
-  }
+  var repository = gh_(c, 'get', API + '/repos/' + c.REPO, null, [200]).json;
+  var problems = destinationProblems_(c, repository);
+  if (problems.length) throw new Error(problems[0]);
 
-  if (typeof repoRes.json.private !== 'boolean') {
-    throw new Error('Could not determine repository visibility for ' + c.REPO);
-  }
-  if (!repoRes.json.private && !c.ALLOW_PUBLIC_DESTINATION) {
-    throw new Error('Public repository requires ALLOW_PUBLIC_DESTINATION=true: ' + c.REPO);
-  }
+  var defaultBranch = repository.default_branch;
+  var found = findBranch_(c, defaultBranch);
+  if (found.exists) return {defaultBranch: defaultBranch, headCommitSha: found.headCommitSha, created: false};
 
-  var refBase = API + '/repos/' + c.REPO + '/git/ref/heads/';
-  function existingBranch(res) {
-    var existingSha = res.json && res.json.object && res.json.object.sha;
-    if (!existingSha) throw new Error('Branch ref response missing commit SHA for ' + c.BRANCH);
-    return {defaultBranch: defaultBranch, headCommitSha: existingSha, created: false};
-  }
-  var existing = gh_(c, 'get', refBase + encodePath_(c.BRANCH), null, [200, 404, 409]);
-  if (existing.code === 409) {
-    throw new Error('Default branch ' + defaultBranch + ' has no commits yet; initialize the repository first');
-  }
-  if (existing.code === 200) return existingBranch(existing);
-
-  var baseRef = gh_(c, 'get', refBase + encodePath_(defaultBranch), null, [200, 404, 409]);
-  if (baseRef.code !== 200 || !baseRef.json || !baseRef.json.object || !baseRef.json.object.sha) {
-    throw new Error('Default branch ' + defaultBranch + ' has no commits yet; initialize the repository first');
-  }
-  var baseSha = baseRef.json.object.sha;
   var createdRef = gh_(c, 'post', API + '/repos/' + c.REPO + '/git/refs', {
     ref: 'refs/heads/' + c.BRANCH,
-    sha: baseSha
+    sha: found.headCommitSha
   }, [201, 422]);
   if (createdRef.code === 422) {
     // Someone else may have created the branch since the lookup above; use it.
-    var raced = gh_(c, 'get', refBase + encodePath_(c.BRANCH), null, [200, 404]);
-    if (raced.code === 200) return existingBranch(raced);
+    var raced = gh_(c, 'get', branchRefUrl_(c, c.BRANCH), null, [200, 404]);
+    if (raced.code === 200) return {defaultBranch: defaultBranch, headCommitSha: refSha_(c, raced), created: false};
     throw new Error('GitHub refused to create branch ' + c.BRANCH + ' (HTTP 422)');
   }
-  return {defaultBranch: defaultBranch, headCommitSha: baseSha, created: true};
+  return {defaultBranch: defaultBranch, headCommitSha: found.headCommitSha, created: true};
 }
 
 /**
@@ -1489,7 +1685,7 @@ function timeBudgetError_() {
 /**
  * Perform an authenticated GitHub REST API request and validate the HTTP status.
  *
- * @param {{GITHUB_TOKEN: string}} c Script config.
+ * @param {{GITHUB_TOKEN: string, readOnly: boolean=}} c Script config; `readOnly` allows only `get`.
  * @param {string} method HTTP method in lowercase (`get`, `post`, `put`, `patch`).
  * @param {string} url Full GitHub API URL.
  * @param {Object|null} body Optional JSON request body.
@@ -1500,6 +1696,7 @@ function timeBudgetError_() {
 function gh_(c, method, url, body, ok, publishesCommit) {
   assertTimeRemaining_(c);
   if (!url.startsWith(API + '/')) throw new Error('Refusing GitHub credentials outside the API origin');
+  if (c.readOnly && method !== 'get') throw new Error('Refusing a GitHub write during a preview');
   var opt = {
     followRedirects: false,
     method: method,
@@ -1541,7 +1738,7 @@ function gh_(c, method, url, body, ok, publishesCommit) {
     if (wait !== null) {
       err.rateLimited = true;
       err.retryAfterMs = wait;
-      pauseGitHub_(wait);
+      if (!c.readOnly) pauseGitHub_(wait);
     }
     throw err;
   }
@@ -1599,6 +1796,11 @@ function rateLimitWaitMs_(code, r, errorBody) {
     wait = Number(reset) * 1000 - Date.now();
   }
   return Math.min(MAX_RATE_LIMIT_PAUSE_MS, Math.max(1000, wait));
+}
+
+// A time too far ahead is not one that pauseGitHub_ saved, so it is ignored.
+function isPaused_(until) {
+  return until > Date.now() && until <= Date.now() + MAX_RATE_LIMIT_PAUSE_MS;
 }
 
 function pauseGitHub_(waitMs) {
@@ -1745,18 +1947,20 @@ function prefixStateKey_(c) {
   ));
 }
 
+function prefixChangeText_(c, previous) {
+  return 'OUTPUT_PREFIX changed from "' + redactError_(previous, c.GITHUB_TOKEN) +
+    '" to "' + redactError_(c.OUTPUT_PREFIX, c.GITHUB_TOKEN) + '"; files under the old prefix stay on ' +
+    redactError_(c.BRANCH, c.GITHUB_TOKEN) + ' and are no longer updated or removed. ' +
+    'Delete them on GitHub, or set OUTPUT_PREFIX back.';
+}
+
 // Changing OUTPUT_PREFIX starts new sync state. Files under the old prefix stay
 // on the branch and are no longer updated, so say so once when it happens.
 function warnOnPrefixChange_(c, props) {
   var key = prefixStateKey_(c);
   var previous = props.getProperty(key);
   if (previous === c.OUTPUT_PREFIX) return;
-  if (previous !== null) {
-    console.error(LOG_PREFIX + ': WARNING OUTPUT_PREFIX changed from "' + redactError_(previous, c.GITHUB_TOKEN) +
-      '" to "' + redactError_(c.OUTPUT_PREFIX, c.GITHUB_TOKEN) + '"; files under the old prefix stay on ' +
-      redactError_(c.BRANCH, c.GITHUB_TOKEN) + ' and are no longer updated or removed. ' +
-      'Delete them on GitHub, or set OUTPUT_PREFIX back.');
-  }
+  if (previous !== null) console.error(LOG_PREFIX + ': WARNING ' + prefixChangeText_(c, previous));
   props.setProperty(key, c.OUTPUT_PREFIX);
 }
 
