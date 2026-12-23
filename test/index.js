@@ -6,6 +6,7 @@ require("./code.test.mjs");
 
 require("./sync-resilience.test.mjs");
 require("./discovery-and-visibility.test.mjs");
+require("./late-edits.test.mjs");
 require("./folder-and-redaction.test.mjs");
 require("./stalls-and-correctness.test.mjs");
 require("./preview.test.mjs");

@@ -178,6 +178,11 @@ the output paths for the sync script.
 - **Apps Script daily quotas (consumer account)**: 90 minutes/day of trigger runtime and 20,000 `UrlFetchApp` calls/day. A quiet run with no changes takes only a few seconds and makes 3 GitHub API calls on normal repositories (or `3 + prefixDepth + 1 + 0..2` calls on very large repositories where `GET /git/trees?recursive=1` truncates and falls back to non-recursive subtree walks).
 - **Apps Script payload ceiling**: `UrlFetchApp` limits a single HTTP request body to 50 MiB, and base64 encoding adds ~33% overhead, so individual Drive files above ~35 MiB cannot be uploaded through Apps Script's HTTP client. Such a file can keep failing until it is resized or removed from the configured folder.
 - **GitHub Contents API vs. Git Data API**: single-file updates up to 1 MiB (such as pastes) use the Contents API (`PUT`); multi-file chat commits (`.json` + `.md`), files over 1 MiB, and renames commit atomically through the Git Blobs/Trees/Commits API. Blob SHA checks always use the Git Trees API (with an automatic non-recursive subtree walk fallback if a huge repository truncates `recursive=1`; if a `chats/` or `pastes/` subtree itself is truncated, the run fails explicitly rather than syncing against an incomplete index).
+- **Late search results**: Drive search can return an edit later than a newer edit to another file.
+  Each run therefore also reads files again that were modified up to one hour before the last copied
+  change, at most 50 of them, until that change is two hours old. An unchanged file causes no GitHub
+  request. An edit that shows up later than that is copied when the file changes again, or by a full
+  rescan (below).
 - **Script property size**: The retry queue is capped at 8,000 UTF-8 bytes. Existing entries stay queued.
   If a new failure cannot be queued, the scan resumes from the last safe cursor. A completed
   discovery batch is kept until its candidates are handled, including files that share a modification
