@@ -116,11 +116,11 @@ function previewExport_(c, raw) {
     public: 'public, so anyone can read the copies'
   }[report.visibility] || 'visibility unknown'));
   say('branch ' + c.BRANCH + ': ' + (report.branchExists === null ? 'not checked'
-    : report.branchExists ? 'exists' : 'does not exist yet; the next run creates it'));
-  if (report.branchExists === false && branchCheckIsRecent_(c, raw[BRANCH_CHECK_KEY])) {
-    say('the branch was still there less than an hour ago, so a timer run may notice this only after that hour; ' +
-      'setup() creates it at once');
-  }
+    : report.branchExists ? 'exists'
+      : branchCheckIsRecent_(c, raw[BRANCH_CHECK_KEY])
+        ? 'does not exist any more. It was there less than an hour ago, so a timer run may notice this only after ' +
+          'that hour; setup() creates it at once'
+        : 'does not exist yet; the next run creates it'));
   say('chats go to ' + c.OUTPUT_PREFIX + 'chats/ (.json with model thoughts, .md without), pastes to ' +
     c.OUTPUT_PREFIX + 'pastes/ (.txt)');
   say('in the Drive folder' + (report.countComplete ? '' : ', as far as it could be read') + ': chats ' + report.chats +
@@ -1104,7 +1104,11 @@ function saveBranchCheck_(c, props) {
 }
 
 function forgetBranchCheck_(props) {
-  if (props.getProperty(BRANCH_CHECK_KEY) !== null) props.deleteProperty(BRANCH_CHECK_KEY);
+  try {
+    if (props.getProperty(BRANCH_CHECK_KEY) !== null) props.deleteProperty(BRANCH_CHECK_KEY);
+  } catch (ignored) {
+    // The GitHub error that led here matters more. The note runs out by itself within the hour.
+  }
 }
 
 /**

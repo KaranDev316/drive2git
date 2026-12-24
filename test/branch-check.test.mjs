@@ -276,3 +276,35 @@ test("a branch check that cannot be saved does not stop the run", () => {
   assert.equal(x.run().error, null);
   assert.deepEqual(x.run().requests, FULL_CHECK);
 });
+
+test("a branch check that cannot be deleted does not hide the failed write", () => {
+  const x = settled();
+  const service = x.ctx.PropertiesService;
+  x.ctx.PropertiesService = {
+    getScriptProperties() {
+      const props = service.getScriptProperties();
+      return {
+        ...props,
+        deleteProperty(key) {
+          if (key === "BRANCH_CHECK") throw new Error("Service invoked too many times");
+          props.deleteProperty(key);
+        },
+      };
+    },
+  };
+  x.hook.onRequest = (req) => (req.method === "put" ? [500, { message: "Server Error" }] : null);
+  x.drive.addFile(paste("THREE", "2026-12-03T00:20:00.000Z"));
+  const failed = x.run();
+  assert.equal(failed.error, null);
+  assert.deepEqual([failed.summary.failed, failed.summary.remainingRetries], [1, 1]);
+});
+
+test("a check that ended in an error is not remembered", () => {
+  const x = settled();
+  x.clock.now += HOUR;
+  x.hook.onRequest = (req) => (requestName(req) === "get tree" ? [500, { message: "Server Error" }] : null);
+  assert.match(x.run().error.message, /HTTP 500/);
+  assert.match(x.run().error.message, /HTTP 500/);
+  x.hook.onRequest = null;
+  assert.deepEqual(x.run().requests, FULL_CHECK);
+});
